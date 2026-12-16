@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="6dp"
+    android:background="@drawable/bg_lab_card"
+    android:orientation="vertical"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/tvMeasIndex"
+            android:layout_width="28dp"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="#1"
+            android:textColor="@color/lab_text_muted"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/LabInputLayout"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:hint="温度 T (℃)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etMeasTemp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:inputType="numberDecimal|numberSigned"
+                android:paddingVertical="6dp"
+                android:textColor="@color/lab_text_primary"
+                android:textSize="12.5sp" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/LabInputLayout"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1.2"
+            android:hint="真实阻值 (Ω)">
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/etMeasRes"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:inputType="numberDecimal"
+                android:paddingVertical="6dp"
+                android:textColor="@color/lab_cyan"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <TextView
+            android:id="@+id/tvMeasBadge"
+            android:layout_width="58dp"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_pill_idle"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:paddingVertical="4dp"
+            android:text="待测"
+            android:textColor="@color/lab_text_muted"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvMeasDetail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:fontFamily="monospace"
+        android:text="输入温度与实测阻值后自动计算偏差与等效温差"
+        android:textColor="@color/lab_text_secondary"
+        android:textSize="10.5sp" />
+
+</LinearLayout>

@@ -24,6 +24,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import org.json.JSONArray
+import org.json.JSONObject
 import com.ntcrt.pro.databinding.ActivityMainBinding
 import java.io.File
 import java.io.FileOutputStream
@@ -51,6 +53,18 @@ class MainActivity : AppCompatActivity() {
     private var autoSilverSquareField: Int? = null
     private var lastSilverCopyText: String = ""
 
+    private data class MeasuredRowViews(
+        val tvIndex: TextView,
+        val etTemp: TextInputEditText,
+        val etRes: TextInputEditText,
+        val tvBadge: TextView,
+        val tvDetail: TextView
+    )
+    private val measuredRows = ArrayList<MeasuredInputRow>()
+    private val measuredViewList = ArrayList<MeasuredRowViews>()
+    private var isMeasuredSyncing = false
+    private var lastMeasuredSummary: MeasuredBatchSummary? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoApplyRunnable = Runnable { applyFromQuickInputs(hideKeyboard = false, silentError = true) }
     private val snapshotRunnable = Runnable { SavedCurveStore.recordRecentSnapshot(this, currentSpec) }
@@ -68,6 +82,7 @@ class MainActivity : AppCompatActivity() {
         setupQuickInputBar()
         setupCurveControls()
         setupTableSection()
+        setupMeasuredSection()
         setupToolsSection()
         setupSilverSection()
         setupUpdateFeature()
@@ -123,6 +138,7 @@ class MainActivity : AppCompatActivity() {
         binding.bottomNav.setOnItemSelectedListener { item ->
             binding.pageCurve.visibility = if (item.itemId == R.id.nav_curve) View.VISIBLE else View.GONE
             binding.pageTable.visibility = if (item.itemId == R.id.nav_table) View.VISIBLE else View.GONE
+            binding.pageMeasure.visibility = if (item.itemId == R.id.nav_measure) View.VISIBLE else View.GONE
             binding.pageTools.visibility = if (item.itemId == R.id.nav_tools) View.VISIBLE else View.GONE
             binding.pageSilver.visibility = if (item.itemId == R.id.nav_silver) View.VISIBLE else View.GONE
             true
@@ -496,6 +512,7 @@ class MainActivity : AppCompatActivity() {
 
         refreshReverseCalculation()
         refreshDividerSimulation()
+        recalculateMeasured()
     }
 
     private fun updateHud(primary: RtPoint?, compare: RtPoint?) {
@@ -1195,5 +1212,332 @@ class MainActivity : AppCompatActivity() {
         binding.etSilverSize1.setTextColor(textPrimary)
         binding.etSilverR2.setTextColor(textPrimary)
         binding.etSilverSize2.setTextColor(textPrimary)
+    }
+
+    // ==================== 10点真实阻值对比与拟合模块 ====================
+    private fun setupMeasuredSection() {
+        loadMeasuredRows()
+        rebuildMeasuredRowViews()
+
+        binding.tvChartLegend.setOnClickListener {
+            if (binding.ntcCurveView.showMeasuredOverlay) {
+                binding.ntcCurveView.showMeasuredOverlay = false
+                updateChartLegendLabel()
+                Toast.makeText(this, "已隐藏曲线上的实测散点", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnMeasAutoTemps.setOnClickListener {
+            val count = measuredRows.size.coerceIn(2, 30)
+            val generated = MeasuredCompareEngine.generateTemplateRows(currentSpec, count)
+            for (i in 0 until count) {
+                val oldRes = measuredRows.getOrNull(i)?.resText ?: ""
+                measuredRows[i] = generated[i].copy(resText = oldRes)
+            }
+            saveMeasuredRows()
+            rebuildMeasuredRowViews()
+            recalculateMeasured()
+            Toast.makeText(this, "已按当前温区自动填充 $count 个温度点", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnMeasBatchPaste.setOnClickListener { showBatchPasteDialog() }
+
+        binding.btnMeasClearRes.setOnClickListener {
+            for (i in measuredRows.indices) {
+                measuredRows[i] = measuredRows[i].copy(resText = "")
+            }
+            saveMeasuredRows()
+            rebuildMeasuredRowViews()
+            recalculateMeasured()
+            Toast.makeText(this, "已清空实测阻值", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnMeasExportCsv.setOnClickListener {
+            val summary = lastMeasuredSummary
+            if (summary == null || summary.validCount == 0) {
+                Toast.makeText(this, "请先输入至少 1 个有效实测点", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            exportMeasuredCompareCsv(summary)
+        }
+
+        binding.btnMeasOverlayPlot.setOnClickListener {
+            val summary = lastMeasuredSummary
+            if (summary == null || summary.validCount == 0) {
+                Toast.makeText(this, "请先输入至少 1 个有效实测点", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.ntcCurveView.showMeasuredOverlay = true
+            updateChartLegendLabel()
+            binding.bottomNav.selectedItemId = R.id.nav_curve
+            Toast.makeText(this, "已将 ${summary.validCount} 个实测点叠加至特性曲线", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnMeasApplyFit.setOnClickListener {
+            val summary = lastMeasuredSummary
+            val fitR25 = summary?.fittedR25Ohm
+            val fitB = summary?.fittedBValue
+            if (fitR25 == null || fitB == null) {
+                Toast.makeText(this, "至少输入 2 个不同温度的实测点才可拟合参数", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val updated = currentSpec.copy(
+                r25Ohm = (fitR25 * 10000.0).roundToInt() / 10000.0,
+                bValue = (fitB * 10.0).roundToInt() / 10.0
+            )
+            syncQuickInputsFromSpec(updated)
+            applySpec(updated)
+            binding.bottomNav.selectedItemId = R.id.nav_curve
+            Toast.makeText(
+                this,
+                "已用拟合真实参数 R25=${trimNum(updated.r25Ohm)}Ω · B=${trimNum(updated.bValue)}K 重绘曲线",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        binding.btnMeasAddRow.setOnClickListener {
+            if (measuredRows.size >= 25) {
+                Toast.makeText(this, "最多支持 25 个对比测点", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            measuredRows.add(MeasuredInputRow("", ""))
+            saveMeasuredRows()
+            rebuildMeasuredRowViews()
+            recalculateMeasured()
+        }
+
+        binding.btnMeasDelRow.setOnClickListener {
+            if (measuredRows.size <= 2) {
+                Toast.makeText(this, "至少保留 2 行测点", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            measuredRows.removeAt(measuredRows.lastIndex)
+            saveMeasuredRows()
+            rebuildMeasuredRowViews()
+            recalculateMeasured()
+        }
+    }
+
+    private fun loadMeasuredRows() {
+        measuredRows.clear()
+        val sp = getSharedPreferences("ntc_measured_prefs", MODE_PRIVATE)
+        val raw = sp.getString("rows_json", null)
+        if (!raw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    measuredRows.add(
+                        MeasuredInputRow(
+                            tempText = obj.optString("t", ""),
+                            resText = obj.optString("r", "")
+                        )
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (measuredRows.isEmpty()) {
+            measuredRows.addAll(MeasuredCompareEngine.generateTemplateRows(currentSpec, 10))
+        }
+    }
+
+    private fun saveMeasuredRows() {
+        val arr = JSONArray()
+        for (row in measuredRows) {
+            arr.put(JSONObject().apply {
+                put("t", row.tempText)
+                put("r", row.resText)
+            })
+        }
+        getSharedPreferences("ntc_measured_prefs", MODE_PRIVATE)
+            .edit()
+            .putString("rows_json", arr.toString())
+            .apply()
+    }
+
+    private fun rebuildMeasuredRowViews() {
+        isMeasuredSyncing = true
+        binding.layoutMeasuredRows.removeAllViews()
+        measuredViewList.clear()
+
+        measuredRows.forEachIndexed { idx, row ->
+            val itemView = layoutInflater.inflate(R.layout.item_measured_row, binding.layoutMeasuredRows, false)
+            val tvIdx = itemView.findViewById<TextView>(R.id.tvMeasIndex)
+            val etTemp = itemView.findViewById<TextInputEditText>(R.id.etMeasTemp)
+            val etRes = itemView.findViewById<TextInputEditText>(R.id.etMeasRes)
+            val tvBadge = itemView.findViewById<TextView>(R.id.tvMeasBadge)
+            val tvDetail = itemView.findViewById<TextView>(R.id.tvMeasDetail)
+
+            tvIdx.text = "#${idx + 1}"
+            etTemp.setText(row.tempText)
+            etRes.setText(row.resText)
+
+            etTemp.doAfterTextChanged {
+                if (!isMeasuredSyncing && idx in measuredRows.indices) {
+                    measuredRows[idx] = measuredRows[idx].copy(tempText = it?.toString() ?: "")
+                    saveMeasuredRows()
+                    recalculateMeasured()
+                }
+            }
+            etRes.doAfterTextChanged {
+                if (!isMeasuredSyncing && idx in measuredRows.indices) {
+                    measuredRows[idx] = measuredRows[idx].copy(resText = it?.toString() ?: "")
+                    saveMeasuredRows()
+                    recalculateMeasured()
+                }
+            }
+
+            measuredViewList.add(MeasuredRowViews(tvIdx, etTemp, etRes, tvBadge, tvDetail))
+            binding.layoutMeasuredRows.addView(itemView)
+        }
+        isMeasuredSyncing = false
+    }
+
+    private fun recalculateMeasured() {
+        val summary = MeasuredCompareEngine.evaluate(measuredRows, currentSpec)
+        lastMeasuredSummary = summary
+
+        val evalMap = summary.evaluatedPoints.associateBy { it.index }
+        measuredViewList.forEachIndexed { idx, vh ->
+            val ev = evalMap[idx]
+            if (ev == null) {
+                vh.tvBadge.text = "待测"
+                vh.tvBadge.setBackgroundResource(R.drawable.bg_pill_idle)
+                vh.tvBadge.setTextColor(Color.parseColor("#64748B"))
+                vh.tvDetail.text = "输入温度与实测阻值后自动计算偏差与等效温差"
+                vh.tvDetail.setTextColor(Color.parseColor("#94A3B8"))
+            } else {
+                if (ev.isPass) {
+                    vh.tvBadge.text = "PASS"
+                    vh.tvBadge.setBackgroundResource(R.drawable.bg_pill_active)
+                    vh.tvBadge.setTextColor(Color.parseColor("#10B981"))
+                    vh.tvDetail.setTextColor(Color.parseColor("#94A3B8"))
+                } else {
+                    vh.tvBadge.text = ev.boundNote
+                    vh.tvBadge.setBackgroundResource(R.drawable.bg_pill_idle)
+                    vh.tvBadge.setTextColor(Color.parseColor("#F43F5E"))
+                    vh.tvDetail.setTextColor(Color.parseColor("#FDA4AF"))
+                }
+                vh.tvDetail.text = String.format(
+                    Locale.US,
+                    "理论:%s  |  偏差:%+.2f%%  |  温差:%+.2f℃",
+                    NtcMathEngine.formatResistanceAuto(ev.rNomOhm),
+                    ev.relErrorPct,
+                    ev.tempErrorC
+                )
+            }
+        }
+
+        if (summary.validCount == 0) {
+            binding.tvMeasStatsTop.text = "有效点数: 0  |  合格率: -  |  最大偏差: -"
+            binding.tvMeasFitResult.text = "最小二乘拟合真实 R25: -  |  真实 B 值: -"
+        } else {
+            val passPct = (summary.passCount * 100.0) / summary.validCount
+            binding.tvMeasStatsTop.text = String.format(
+                Locale.US,
+                "有效:%d点  |  合格:%d/%d (%.0f%%)  |  最大偏差:%.2f%% (%.2f℃)",
+                summary.validCount,
+                summary.passCount,
+                summary.validCount,
+                passPct,
+                summary.maxAbsRelErrorPct,
+                summary.maxAbsTempErrorC
+            )
+            binding.tvMeasStatsTop.setTextColor(
+                Color.parseColor(if (summary.passCount == summary.validCount) "#10B981" else "#F59E0B")
+            )
+
+            if (summary.fittedR25Ohm != null && summary.fittedBValue != null) {
+                binding.tvMeasFitResult.text = String.format(
+                    Locale.US,
+                    "拟合真实 R25: %s  |  真实 B: %.1fK  |  R²=%.4f",
+                    NtcMathEngine.formatResistanceAuto(summary.fittedR25Ohm),
+                    summary.fittedBValue,
+                    summary.rSquared ?: 1.0
+                )
+            } else {
+                binding.tvMeasFitResult.text = "最小二乘拟合：需至少 2 个不同温度的有效点"
+            }
+        }
+        binding.tvMeasDiagnosis.text = summary.diagnosisText
+
+        // 同步更新曲线图叠画的实测点与拟合曲线
+        val fittedCurve = if (summary.fittedR25Ohm != null && summary.fittedBValue != null) {
+            NtcMathEngine.generateTable(
+                currentSpec.copy(r25Ohm = summary.fittedR25Ohm, bValue = summary.fittedBValue)
+            )
+        } else {
+            emptyList()
+        }
+        binding.ntcCurveView.setMeasuredOverlayData(summary.evaluatedPoints, fittedCurve)
+        updateChartLegendLabel()
+    }
+
+    private fun updateChartLegendLabel() {
+        binding.tvChartLegend.text = if (binding.ntcCurveView.showMeasuredOverlay &&
+            (lastMeasuredSummary?.validCount ?: 0) > 0
+        ) {
+            "━ 标称  ● 实测(点此关)"
+        } else {
+            "━ 标称  ┄ 上下限"
+        }
+    }
+
+    private fun showBatchPasteDialog() {
+        val density = resources.displayMetrics.density
+        val pad = (14 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val etMulti = TextInputEditText(this).apply {
+            hint = "每行一组「温度 阻值」，例如：\n20.0  6.32\n25.0  5.05\n30.0  3.96"
+            minLines = 6
+            maxLines = 12
+            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 12.5f
+        }
+        container.addView(etMulti)
+
+        AlertDialog.Builder(this)
+            .setTitle("批量粘贴实测数据（支持 Excel / 微信）")
+            .setMessage("支持空格、逗号、制表符或带单位的文本，将自动提取每行前两个数字。")
+            .setView(container)
+            .setPositiveButton("解析导入") { _, _ ->
+                val parsed = MeasuredCompareEngine.parseBatchText(etMulti.text?.toString() ?: "")
+                if (parsed.isEmpty()) {
+                    Toast.makeText(this, "未识别到有效的「温度 阻值」数据行", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                measuredRows.clear()
+                measuredRows.addAll(parsed.take(25))
+                while (measuredRows.size < 10) {
+                    measuredRows.add(MeasuredInputRow("", ""))
+                }
+                saveMeasuredRows()
+                rebuildMeasuredRowViews()
+                recalculateMeasured()
+                Toast.makeText(this, "成功导入 ${parsed.size} 组实测数据", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun exportMeasuredCompareCsv(summary: MeasuredBatchSummary) {
+        try {
+            val csv = MeasuredCompareEngine.exportCompareCsv(currentSpec, summary)
+            val dir = File(cacheDir, "exports").apply { mkdirs() }
+            val safeTag = currentSpec.partNumber.ifBlank { "R${trimNum(currentSpec.r25Ohm)}_B${currentSpec.bValue.roundToInt()}" }
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val file = File(dir, "NTC_Measured_Compare_${safeTag}.csv")
+            file.writeText(csv, Charsets.UTF_8)
+            shareExportFile(file, "text/csv", "分享 NTC 实测阻值对比报告 (CSV)")
+        } catch (e: Exception) {
+            Toast.makeText(this, "导出对比报告失败: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 }

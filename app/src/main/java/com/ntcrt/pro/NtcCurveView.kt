@@ -37,6 +37,17 @@ class NtcCurveView @JvmOverloads constructor(
         private set
     var comparePoints: List<RtPoint> = emptyList()
         private set
+    var measuredPoints: List<MeasuredEvalPoint> = emptyList()
+        private set
+    var fittedPoints: List<RtPoint> = emptyList()
+        private set
+    var showMeasuredOverlay: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
     var useLogScale: Boolean = false
         set(value) {
             if (field != value) {
@@ -118,6 +129,29 @@ class NtcCurveView @JvmOverloads constructor(
         strokeWidth = dp(1.8f)
         pathEffect = DashPathEffect(floatArrayOf(dp(7f), dp(4f)), 0f)
     }
+    private val fittedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#C084FC")
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.9f)
+        pathEffect = DashPathEffect(floatArrayOf(dp(8f), dp(3f), dp(2f), dp(3f)), 0f)
+    }
+    private val passPointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#10B981")
+        style = Paint.Style.FILL
+    }
+    private val failPointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F43F5E")
+        style = Paint.Style.FILL
+    }
+    private val failHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#44F43F5E")
+        style = Paint.Style.FILL
+    }
+    private val pointStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.3f)
+    }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#4400E5FF")
         style = Paint.Style.STROKE
@@ -173,6 +207,12 @@ class NtcCurveView @JvmOverloads constructor(
             -1
         }
         notifySelection()
+        invalidate()
+    }
+
+    fun setMeasuredOverlayData(measured: List<MeasuredEvalPoint>, fitted: List<RtPoint>) {
+        measuredPoints = measured
+        fittedPoints = fitted
         invalidate()
     }
 
@@ -300,6 +340,12 @@ class NtcCurveView @JvmOverloads constructor(
         }
         if (showCompareCurve) {
             for (c in comparePoints) yValues.add(c.rNomOhm)
+        }
+        if (showMeasuredOverlay) {
+            for (m in measuredPoints) {
+                if (m.tempC in tMin..tMax) yValues.add(m.rMeasuredOhm)
+            }
+            for (f in fittedPoints) yValues.add(f.rNomOhm)
         }
 
         val rawMinY = (yValues.minOrNull() ?: 1.0).coerceAtLeast(1e-6)
@@ -440,6 +486,31 @@ class NtcCurveView @JvmOverloads constructor(
         canvas.drawPath(nomPath, glowPaint)
         canvas.drawPath(nomPath, nomPaint)
 
+        // 10 点实测拟合曲线与真实散点（PASS绿点 / FAIL红点）
+        if (showMeasuredOverlay) {
+            if (fittedPoints.size >= 2) {
+                val fitPath = Path()
+                fittedPoints.forEachIndexed { idx, pt ->
+                    val x = mapX(pt.tempC)
+                    val y = mapY(pt.rNomOhm)
+                    if (idx == 0) fitPath.moveTo(x, y) else fitPath.lineTo(x, y)
+                }
+                fittedPaint.strokeWidth = dp(1.9f) * scaleFactor
+                canvas.drawPath(fitPath, fittedPaint)
+            }
+            pointStrokePaint.strokeWidth = dp(1.3f) * scaleFactor
+            for (mp in measuredPoints) {
+                if (mp.tempC < tMin - 1e-4 || mp.tempC > tMax + 1e-4) continue
+                val mx = mapX(mp.tempC)
+                val my = mapY(mp.rMeasuredOhm)
+                if (!mp.isPass) {
+                    canvas.drawCircle(mx, my, dp(8f) * scaleFactor, failHaloPaint)
+                }
+                canvas.drawCircle(mx, my, dp(4.2f) * scaleFactor, if (mp.isPass) passPointPaint else failPointPaint)
+                canvas.drawCircle(mx, my, dp(4.2f) * scaleFactor, pointStrokePaint)
+            }
+        }
+
         // 当前选中十字准星与光点
         if (selectedIndex in points.indices) {
             val sel = points[selectedIndex]
@@ -510,9 +581,12 @@ class NtcCurveView @JvmOverloads constructor(
             typeface = Typeface.MONOSPACE
         }
         val legendText = buildString {
-            append("━━ 标称 R_nom   --- 上限 R_max   --- 下限 R_min")
+            append("━━ 标称 R_nom   --- 上下限")
             if (showCompareCurve && info.compareSpec != null) {
-                append("   --- 对比: R25=${NtcMathEngine.formatResistanceAuto(info.compareSpec.r25Ohm)} / B=${info.compareSpec.bValue.roundToInt()}K")
+                append("   --- 对比: R25=${NtcMathEngine.formatResistanceAuto(info.compareSpec.r25Ohm)}/B=${info.compareSpec.bValue.roundToInt()}K")
+            }
+            if (showMeasuredOverlay && measuredPoints.isNotEmpty()) {
+                append("   ● 实测合格  ● 超差  -·- 实测拟合")
             }
         }
         canvas.drawText(legendText, dp(24f) * scale, headerHeight - dp(12f) * scale, legendPaint)
